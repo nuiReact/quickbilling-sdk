@@ -1,6 +1,110 @@
 type BillingInterval = 'monthly' | 'quarterly' | 'yearly' | 'one_time' | 'custom';
+/**
+ * Client-side BYOG routing mode configured on `<QuickBillingProvider>`:
+ * - `managed_vault` (default): QuickBilling uses gateway keys stored encrypted in QuickBilling DB.
+ * - `own_server`: Routes checkout through your own server (`ownServerCheckoutUrl`), keeping
+ *   payment gateway credentials strictly in your own server `.env` (zero DB storage in QuickBilling).
+ */
+type GatewayMode = 'managed_vault' | 'own_server';
+/** Backend `gateway_accounts.integration_mode` value. */
+type GatewayIntegrationMode = 'platform_managed' | 'merchant_managed' | 'merchant_proxy';
 type SubscriptionState = 'incomplete' | 'pending' | 'trialing' | 'active' | 'past_due' | 'paused' | 'cancelled' | 'expired' | 'none';
-type CheckoutSessionStatus = 'open' | 'processing' | 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
+type CheckoutSessionStatus = 'open' | 'processing' | 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'expired' | 'refunded' | 'partially_refunded';
+type DirectCheckoutStatus = CheckoutSessionStatus | 'created';
+interface DirectCheckoutCustomerInput {
+    name?: string;
+    email?: string;
+    phone?: string;
+    legal_name?: string;
+    state?: string;
+    tax_id?: string;
+    external_account_id?: string;
+}
+interface CreateDirectCheckoutInput {
+    /** Product or service name displayed on hosted checkout and automatic invoice line item */
+    name: string;
+    /** Optional product or service description */
+    description?: string;
+    /** Integer amount in minor currency units (e.g. paise / cents) */
+    amount?: number;
+    /** Explicit integer amount in minor currency units */
+    amount_minor?: number;
+    /** CamelCase alias for amount_minor */
+    amountMinor?: number;
+    /** ISO-3166-1 alpha-2 country code (e.g. 'IN', 'US') */
+    country: string;
+    /** Optional ISO-4217 currency code (e.g. 'INR', 'USD') */
+    currency?: string;
+    customer?: DirectCheckoutCustomerInput;
+    successUrl?: string;
+    success_url?: string;
+    return_url?: string;
+    cancelUrl?: string;
+    cancel_url?: string;
+    expiresInMinutes?: number;
+    expires_in_minutes?: number;
+    gatewayMode?: GatewayMode | GatewayIntegrationMode;
+    gateway_mode?: GatewayMode | GatewayIntegrationMode;
+    metadata?: Record<string, unknown>;
+    idempotencyKey?: string;
+    idempotency_key?: string;
+}
+interface DirectCheckoutPaymentSummary {
+    id: string;
+    status: string;
+    gateway_provider: string;
+    gateway_payment_ref: string;
+    gateway_order_ref: string | null;
+    amount_minor: number;
+    refunded_amount_minor: number;
+    currency: string;
+    payment_method_type: string | null;
+    paid_at: string | null;
+}
+interface DirectCheckoutInvoiceSummary {
+    id: string;
+    invoice_number: string;
+    status: string;
+    total_minor: number;
+    currency: string;
+    issued_at: string | null;
+}
+interface DirectCheckoutResponse {
+    checkout_id: string;
+    checkoutId: string;
+    session_id: string;
+    checkout_type: 'direct';
+    checkout_url: string;
+    checkoutUrl: string;
+    status: DirectCheckoutStatus;
+    name: string;
+    description: string | null;
+    amount_minor: number;
+    amountMinor: number;
+    subtotal_minor: number;
+    tax_minor: number;
+    total_minor: number;
+    totalMinor: number;
+    currency: string;
+    country: string;
+    tax_breakdown: TaxBreakdown | null;
+    customer: Record<string, unknown> | null;
+    customer_id: string | null;
+    gateway_provider: string;
+    gateway_order_id: string | null;
+    integration_mode: GatewayIntegrationMode;
+    success_url: string | null;
+    successUrl: string | null;
+    cancel_url: string | null;
+    cancelUrl: string | null;
+    metadata: Record<string, unknown>;
+    payment: DirectCheckoutPaymentSummary | null;
+    invoice: DirectCheckoutInvoiceSummary | null;
+    expires_at: string;
+    expiresAt: string;
+    completed_at: string | null;
+    created_at: string;
+}
 interface PriceItem {
     id: string;
     currency: string;
@@ -190,6 +294,9 @@ interface TaxBreakdown {
 interface CheckoutSessionCreated {
     id?: string;
     token: string;
+    checkout_type?: 'catalog' | 'direct';
+    item_name?: string | null;
+    item_description?: string | null;
     status?: CheckoutSessionStatus;
     hosted_checkout_url?: string;
     billing_country?: string;
@@ -204,6 +311,7 @@ interface CheckoutSessionCreated {
     coupon_cleared_reason?: string | null;
     gateway_provider?: string;
     gateway_order_id?: string | null;
+    integration_mode?: GatewayIntegrationMode;
     expires_at: string;
     completed_at?: string | null;
     return_url?: string | null;
@@ -224,6 +332,8 @@ interface IntegrationCheckoutSessionCreated {
     tax_minor: number;
     total_minor: number;
     coupon_code: string | null;
+    gateway_provider?: string;
+    integration_mode?: GatewayIntegrationMode;
     expires_at: string;
 }
 interface IntegrationCheckoutSessionDetail {
@@ -285,7 +395,7 @@ interface PaymentStatusDetail {
     subscription_id: string | null;
     invoice_id: string | null;
     customer_id: string;
-    product_id: string;
+    product_id: string | null;
     gateway_provider: string;
     gateway_payment_ref: string;
     gateway_order_ref: string | null;
@@ -444,6 +554,7 @@ declare class QuickBillingClient {
         external_account_id?: string;
         return_url?: string;
         cancel_url?: string;
+        gateway_mode?: GatewayMode | GatewayIntegrationMode;
         metadata?: Record<string, unknown>;
     }): Promise<CheckoutSessionCreated>;
     getCheckoutSession(sessionToken: string): Promise<CheckoutSessionCreated>;
@@ -522,6 +633,7 @@ declare class QuickBillingClient {
         customer_phone?: string;
         return_url?: string;
         cancel_url?: string;
+        gateway_mode?: GatewayMode | GatewayIntegrationMode;
         metadata?: Record<string, unknown>;
     }): Promise<IntegrationCheckoutSessionCreated>;
     getIntegrationCheckoutSession(sessionToken: string): Promise<IntegrationCheckoutSessionDetail>;
@@ -566,6 +678,16 @@ declare class QuickBillingClient {
             quota_limit: number | null;
         };
     }>;
+    /**
+     * Creates an ad hoc Direct Checkout session without requiring a catalog product or pricing plan.
+     * Server-only: requires a workspace secret `apiKey` (`qb_sec_*`).
+     */
+    createDirectCheckout(input: CreateDirectCheckoutInput): Promise<DirectCheckoutResponse>;
+    /**
+     * Fetches an existing Direct Checkout session and its settled payment / invoice status.
+     * Server-only: requires a workspace secret `apiKey` (`qb_sec_*`).
+     */
+    getDirectCheckout(checkoutId: string): Promise<DirectCheckoutResponse>;
     private request;
     private getCached;
     private setCached;
@@ -573,4 +695,4 @@ declare class QuickBillingClient {
 declare function normalizeApiBaseUrl(raw: string): string;
 declare function formatMinorCurrency(amountMinor: number, currency: string): string;
 
-export { type AppliedCouponSummary, type BillingInterval, type CancellationEligibility, type CancellationRequestRecord, type CheckoutSessionCreated, type CheckoutSessionStatus, type CheckoutVerificationResult, type CouponValidationResult, type CreditNoteSummary, DEFAULT_API_VERSION, DEFAULT_TIMEOUT_MS, type DiscountBreakdown, type EntitlementsResponse, type FeatureEntitlementDetail, type IntegrationCheckoutSessionCreated, type IntegrationCheckoutSessionDetail, type PaymentEventRecord, type PaymentStatusDetail, type PlanFeatureGrant, type PlanItem, type PortalSessionCreated, type PriceItem, type PricingCatalogue, QuickBillingClient, type QuickBillingClientConfig, QuickBillingError, QuickBillingTimeoutError, type SubscriptionState, type SubscriptionSummary, type TaxBreakdown, type UsageResponse, formatMinorCurrency, normalizeApiBaseUrl };
+export { type AppliedCouponSummary, type BillingInterval, type CancellationEligibility, type CancellationRequestRecord, type CheckoutSessionCreated, type CheckoutSessionStatus, type CheckoutVerificationResult, type CouponValidationResult, type CreateDirectCheckoutInput, type CreditNoteSummary, DEFAULT_API_VERSION, DEFAULT_TIMEOUT_MS, type DirectCheckoutCustomerInput, type DirectCheckoutInvoiceSummary, type DirectCheckoutPaymentSummary, type DirectCheckoutResponse, type DirectCheckoutStatus, type DiscountBreakdown, type EntitlementsResponse, type FeatureEntitlementDetail, type GatewayIntegrationMode, type GatewayMode, type IntegrationCheckoutSessionCreated, type IntegrationCheckoutSessionDetail, type PaymentEventRecord, type PaymentStatusDetail, type PlanFeatureGrant, type PlanItem, type PortalSessionCreated, type PriceItem, type PricingCatalogue, QuickBillingClient, type QuickBillingClientConfig, QuickBillingError, QuickBillingTimeoutError, type SubscriptionState, type SubscriptionSummary, type TaxBreakdown, type UsageResponse, formatMinorCurrency, normalizeApiBaseUrl };

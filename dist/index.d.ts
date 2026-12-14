@@ -1,4 +1,4 @@
-import { QuickBillingClient, PricingCatalogue, BillingInterval, CheckoutSessionCreated, IntegrationCheckoutSessionCreated, IntegrationCheckoutSessionDetail, CheckoutVerificationResult, CouponValidationResult, PaymentStatusDetail, PortalSessionCreated, SubscriptionSummary, CancellationEligibility, CancellationRequestRecord, EntitlementsResponse, UsageResponse, QuickBillingClientConfig } from './client';
+import { QuickBillingClient, PricingCatalogue, BillingInterval, GatewayMode, GatewayIntegrationMode, CheckoutSessionCreated, IntegrationCheckoutSessionCreated, CreateDirectCheckoutInput, DirectCheckoutResponse, IntegrationCheckoutSessionDetail, CheckoutVerificationResult, CouponValidationResult, PaymentStatusDetail, PortalSessionCreated, SubscriptionSummary, CancellationEligibility, CancellationRequestRecord, EntitlementsResponse, UsageResponse, QuickBillingClientConfig } from './client';
 export * from './client';
 export { DEFAULT_API_VERSION, DEFAULT_TIMEOUT_MS, QuickBillingClient, QuickBillingClientConfig, QuickBillingError, QuickBillingTimeoutError, formatMinorCurrency, normalizeApiBaseUrl } from './client';
 
@@ -47,6 +47,7 @@ declare class QuickBillingSDK {
             external_account_id?: string;
             return_url?: string;
             cancel_url?: string;
+            gateway_mode?: GatewayMode | GatewayIntegrationMode;
             metadata?: Record<string, unknown>;
         }) => Promise<CheckoutSessionCreated>;
         createSession: (input: {
@@ -63,8 +64,21 @@ declare class QuickBillingSDK {
             customer_phone?: string;
             return_url?: string;
             cancel_url?: string;
+            gateway_mode?: GatewayMode | GatewayIntegrationMode;
             metadata?: Record<string, unknown>;
         }) => Promise<IntegrationCheckoutSessionCreated>;
+        /**
+         * Collect a one-time payment without creating a catalog product or pricing plan (server-only).
+         */
+        create: (input: CreateDirectCheckoutInput) => Promise<DirectCheckoutResponse>;
+        /**
+         * Alias of `checkout.create()` for creating an ad hoc Direct Checkout session (server-only).
+         */
+        createDirect: (input: CreateDirectCheckoutInput) => Promise<DirectCheckoutResponse>;
+        /**
+         * Retrieve a Direct Checkout session alongside settled payment & invoice status (server-only).
+         */
+        getDirect: (checkoutId: string) => Promise<DirectCheckoutResponse>;
         getSession: (sessionToken: string) => Promise<CheckoutSessionCreated>;
         getIntegrationSession: (sessionToken: string) => Promise<IntegrationCheckoutSessionDetail>;
         applyCoupon: (sessionToken: string, couponCode: string, options?: {

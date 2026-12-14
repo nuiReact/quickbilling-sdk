@@ -1,4 +1,4 @@
-import { PricingCatalogue, BillingInterval, CheckoutSessionCreated, CheckoutVerificationResult, CouponValidationResult, SubscriptionSummary, EntitlementsResponse, UsageResponse, CancellationEligibility, CancellationRequestRecord } from './client';
+import { PricingCatalogue, BillingInterval, GatewayMode, GatewayIntegrationMode, CheckoutSessionCreated, CheckoutVerificationResult, CouponValidationResult, SubscriptionSummary, EntitlementsResponse, UsageResponse, CancellationEligibility, CancellationRequestRecord } from './client';
 export * from './client';
 export { DEFAULT_API_VERSION, DEFAULT_TIMEOUT_MS, QuickBillingError, QuickBillingTimeoutError, formatMinorCurrency } from './client';
 
@@ -46,6 +46,7 @@ interface QuickBillingBrowserClient {
             external_account_id?: string;
             return_url?: string;
             cancel_url?: string;
+            gateway_mode?: GatewayMode | GatewayIntegrationMode;
             metadata?: Record<string, unknown>;
         }) => Promise<CheckoutSessionCreated>;
         getSession: (sessionToken: string) => Promise<CheckoutSessionCreated>;

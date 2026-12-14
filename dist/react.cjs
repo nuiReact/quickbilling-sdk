@@ -29,14 +29,14 @@ __export(index_exports, {
   FeatureGate: () => FeatureGate,
   PricingCard: () => PricingCard,
   PricingTable: () => PricingTable,
-  QuickBillingError: () => import_quickbilling_client3.QuickBillingError,
+  QuickBillingError: () => import_quickbilling_client4.QuickBillingError,
   QuickBillingProvider: () => QuickBillingProvider,
-  QuickBillingTimeoutError: () => import_quickbilling_client3.QuickBillingTimeoutError,
+  QuickBillingTimeoutError: () => import_quickbilling_client4.QuickBillingTimeoutError,
   SubscriptionDetails: () => SubscriptionDetails,
   SubscriptionStatus: () => SubscriptionStatus,
   UpgradePrompt: () => UpgradePrompt,
   UsageIndicator: () => UsageIndicator,
-  formatMinorCurrency: () => import_quickbilling_client3.formatMinorCurrency,
+  formatMinorCurrency: () => import_quickbilling_client4.formatMinorCurrency,
   isCoordinateInIndiaFallback: () => isCoordinateInIndiaFallback,
   resolveCountryFromCoordinates: () => resolveCountryFromCoordinates,
   useCancellation: () => useCancellation,
@@ -78,11 +78,19 @@ function QuickBillingProvider({
   timeoutMs,
   theme,
   fetchImpl,
+  gatewayMode = "managed_vault",
+  ownServerCheckoutUrl,
+  ownServerHeaders,
   children
 }) {
   if (publishableKey.trim().startsWith("qb_sec_")) {
     throw new Error(
       "QuickBillingProvider received a secret API key. Only publishableKey (qb_pub_...) is allowed in browser code."
+    );
+  }
+  if (gatewayMode === "own_server" && (!ownServerCheckoutUrl || !ownServerCheckoutUrl.trim())) {
+    throw new Error(
+      'QuickBillingProvider requires ownServerCheckoutUrl (e.g. "/api/quickbilling/checkout") when gatewayMode="own_server".'
     );
   }
   const mergedTheme = (0, import_react.useMemo)(
@@ -100,6 +108,7 @@ function QuickBillingProvider({
     }),
     [apiBaseUrl, publishableKey, customerPortalToken, apiVersion, timeoutMs, fetchImpl]
   );
+  const normalizedOwnServerUrl = ownServerCheckoutUrl?.trim() || void 0;
   const value = (0, import_react.useMemo)(
     () => ({
       client,
@@ -108,9 +117,25 @@ function QuickBillingProvider({
       environment,
       hostedBillingUrl: hostedBillingUrl.replace(/\/$/, ""),
       hasCustomerContext: Boolean(customerPortalToken),
+      gatewayMode,
+      ownServerCheckoutUrl: normalizedOwnServerUrl,
+      ownServerHeaders,
+      fetchImpl,
       theme: mergedTheme
     }),
-    [client, product, workspaceSlug, environment, hostedBillingUrl, customerPortalToken, mergedTheme]
+    [
+      client,
+      product,
+      workspaceSlug,
+      environment,
+      hostedBillingUrl,
+      customerPortalToken,
+      gatewayMode,
+      normalizedOwnServerUrl,
+      ownServerHeaders,
+      fetchImpl,
+      mergedTheme
+    ]
   );
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(QuickBillingContext.Provider, { value, children });
 }
@@ -124,6 +149,7 @@ function useQuickBilling() {
 
 // src/hooks.ts
 var import_react2 = require("react");
+var import_quickbilling_client2 = require("./client.cjs");
 function usePricing(options) {
   const { client, product, workspaceSlug, environment } = useQuickBilling();
   const [data, setData] = (0, import_react2.useState)(null);
@@ -197,7 +223,15 @@ function useCoupon() {
   return { data, loading, error, validate, reset };
 }
 function useCheckout() {
-  const { client, product, hostedBillingUrl } = useQuickBilling();
+  const {
+    client,
+    product,
+    hostedBillingUrl,
+    gatewayMode,
+    ownServerCheckoutUrl,
+    ownServerHeaders,
+    fetchImpl
+  } = useQuickBilling();
   const [loading, setLoading] = (0, import_react2.useState)(false);
   const [error, setError] = (0, import_react2.useState)(null);
   const startCheckout = (0, import_react2.useCallback)(
@@ -205,6 +239,62 @@ function useCheckout() {
       setLoading(true);
       setError(null);
       try {
+        const resolvedReturnUrl = input.returnUrl ?? (typeof window !== "undefined" ? window.location.href : void 0);
+        if (gatewayMode === "own_server") {
+          if (!ownServerCheckoutUrl) {
+            throw new Error(
+              'ownServerCheckoutUrl must be configured on <QuickBillingProvider> when gatewayMode="own_server".'
+            );
+          }
+          const extraHeaders = typeof ownServerHeaders === "function" ? await ownServerHeaders() : ownServerHeaders ?? {};
+          const fetcher = fetchImpl ?? globalThis.fetch.bind(globalThis);
+          const response = await fetcher(ownServerCheckoutUrl, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+              ...extraHeaders
+            },
+            body: JSON.stringify({
+              product_slug: product,
+              plan_code: input.planCode,
+              plan_id: input.planId,
+              billing_interval: input.billingInterval,
+              billing_country: input.billingCountry,
+              coupon_code: input.couponCode?.trim() || void 0,
+              customer_email: input.customerEmail,
+              customer_name: input.customerName,
+              external_account_id: input.externalAccountId,
+              return_url: resolvedReturnUrl,
+              cancel_url: input.cancelUrl,
+              gateway_mode: "own_server"
+            })
+          });
+          const rawJson = await response.json().catch(() => null);
+          if (!response.ok) {
+            const errObj = rawJson?.error ?? {};
+            throw new import_quickbilling_client2.QuickBillingError(
+              String(errObj.message || rawJson?.message || `Own-server checkout failed (${response.status})`),
+              response.status,
+              String(errObj.code || "OWN_SERVER_CHECKOUT_ERROR")
+            );
+          }
+          const payload = rawJson?.data ?? rawJson ?? {};
+          const sessionObj = payload.session ?? {
+            token: String(payload.session_token ?? payload.token ?? ""),
+            hosted_checkout_url: payload.hosted_checkout_url ? String(payload.hosted_checkout_url) : void 0,
+            currency: String(payload.currency ?? "INR"),
+            total_minor: Number(payload.total_minor ?? 0),
+            expires_at: String(payload.expires_at ?? new Date(Date.now() + 36e5).toISOString()),
+            integration_mode: "merchant_proxy"
+          };
+          const checkoutUrl2 = typeof payload.checkoutUrl === "string" && payload.checkoutUrl || typeof payload.checkout_url === "string" && payload.checkout_url || typeof payload.hosted_checkout_url === "string" && payload.hosted_checkout_url || sessionObj.hosted_checkout_url || `${hostedBillingUrl}/checkout/${sessionObj.token}`;
+          if (input.redirect !== false && typeof window !== "undefined" && checkoutUrl2) {
+            window.location.assign(checkoutUrl2);
+          }
+          return { session: sessionObj, checkoutUrl: checkoutUrl2, gatewayMode: "own_server" };
+        }
         const session = await client.createPublicCheckoutSession({
           product_slug: product,
           plan_code: input.planCode,
@@ -215,14 +305,15 @@ function useCheckout() {
           customer_email: input.customerEmail,
           customer_name: input.customerName,
           external_account_id: input.externalAccountId,
-          return_url: input.returnUrl ?? (typeof window !== "undefined" ? window.location.href : void 0),
-          cancel_url: input.cancelUrl
+          return_url: resolvedReturnUrl,
+          cancel_url: input.cancelUrl,
+          gateway_mode: "managed_vault"
         });
-        const checkoutUrl = `${hostedBillingUrl}/checkout/${session.token}`;
+        const checkoutUrl = session.hosted_checkout_url || `${hostedBillingUrl}/checkout/${session.token}`;
         if (input.redirect !== false && typeof window !== "undefined") {
           window.location.assign(checkoutUrl);
         }
-        return { session, checkoutUrl };
+        return { session, checkoutUrl, gatewayMode: "managed_vault" };
       } catch (err) {
         const wrapped = err instanceof Error ? err : new Error("Unable to start checkout");
         setError(wrapped);
@@ -231,13 +322,13 @@ function useCheckout() {
         setLoading(false);
       }
     },
-    [client, product, hostedBillingUrl]
+    [client, product, hostedBillingUrl, gatewayMode, ownServerCheckoutUrl, ownServerHeaders, fetchImpl]
   );
   const verifySession = (0, import_react2.useCallback)(
     (sessionToken) => client.verifyCheckoutSession(sessionToken),
     [client]
   );
-  return { loading, error, startCheckout, verifySession };
+  return { loading, error, gatewayMode, startCheckout, verifySession };
 }
 function useSubscription() {
   const { client, product, hasCustomerContext } = useQuickBilling();
@@ -579,7 +670,7 @@ function useDetectedBillingCountry(options) {
 
 // src/components.tsx
 var import_react4 = require("react");
-var import_quickbilling_client2 = require("./client.cjs");
+var import_quickbilling_client3 = require("./client.cjs");
 var import_jsx_runtime2 = require("react/jsx-runtime");
 function BillingIntervalSelector({
   intervals,
@@ -646,35 +737,28 @@ function CheckoutButton({
   className,
   style
 }) {
-  const { client, product, hostedBillingUrl, theme } = useQuickBilling();
-  const [busy, setBusy] = (0, import_react4.useState)(false);
+  const { theme } = useQuickBilling();
+  const { startCheckout, loading: busy } = useCheckout();
   const [error, setError] = (0, import_react4.useState)(null);
   async function handleClick() {
-    setBusy(true);
     setError(null);
     try {
-      const resolvedReturnUrl = returnUrl ?? (typeof window !== "undefined" ? window.location.href : void 0);
-      const session = await client.createPublicCheckoutSession({
-        product_slug: product,
-        plan_code: planCode,
-        billing_interval: interval,
-        billing_country: billingCountry,
-        coupon_code: couponCode,
-        customer_email: customerEmail,
-        external_account_id: externalAccountId,
-        return_url: resolvedReturnUrl,
-        cancel_url: cancelUrl
+      const { session, checkoutUrl } = await startCheckout({
+        planCode,
+        billingInterval: interval,
+        billingCountry,
+        couponCode,
+        customerEmail,
+        externalAccountId,
+        returnUrl,
+        cancelUrl,
+        redirect: !onSessionCreated
       });
-      const url = `${hostedBillingUrl}/checkout/${session.token}`;
       if (onSessionCreated) {
-        onSessionCreated(url, session.token);
-      } else if (typeof window !== "undefined") {
-        window.location.assign(url);
+        onSessionCreated(checkoutUrl, session.token);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to start checkout");
-    } finally {
-      setBusy(false);
     }
   }
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
@@ -750,7 +834,7 @@ function PricingCard({
           plan.description && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: { marginTop: "8px", fontSize: "13px", color: theme.mutedColor, lineHeight: 1.5 }, children: plan.description }),
           /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: { marginTop: "20px", marginBottom: "16px" }, children: [
             plan.is_custom_enterprise ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { fontSize: "28px", fontWeight: 700, color: theme.textColor }, children: "Custom" }) : activePrice ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
-              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { fontSize: "28px", fontWeight: 700, color: theme.textColor, fontVariantNumeric: "tabular-nums" }, children: (0, import_quickbilling_client2.formatMinorCurrency)(activePrice.unit_amount_minor, activePrice.currency) }),
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { fontSize: "28px", fontWeight: 700, color: theme.textColor, fontVariantNumeric: "tabular-nums" }, children: (0, import_quickbilling_client3.formatMinorCurrency)(activePrice.unit_amount_minor, activePrice.currency) }),
               /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { style: { fontSize: "13px", color: theme.mutedColor }, children: [
                 "/",
                 interval === "yearly" ? "year" : interval === "monthly" ? "month" : interval
@@ -939,7 +1023,7 @@ function SubscriptionDetails({ className }) {
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(SubscriptionStatus, {})
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("p", { style: { marginTop: "8px", fontSize: "13px", color: theme.mutedColor }, children: [
-          (0, import_quickbilling_client2.formatMinorCurrency)(data.amount_minor, data.currency),
+          (0, import_quickbilling_client3.formatMinorCurrency)(data.amount_minor, data.currency),
           " / ",
           data.billing_interval,
           data.current_period_end ? ` \xB7 Renews/ends ${data.current_period_end.slice(0, 10)}` : ""
@@ -1135,7 +1219,7 @@ function CancelSubscriptionButton({
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("strong", { children: "Cancellation Request Pending Review" }),
           /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("p", { style: { margin: "4px 0 0", fontSize: "12px" }, children: [
             "Your cancellation request has been sent to billing support.",
-            pendingRequest.refund_eligible && pendingRequest.refundable_amount_minor > 0 ? ` Eligible for ${(0, import_quickbilling_client2.formatMinorCurrency)(
+            pendingRequest.refund_eligible && pendingRequest.refundable_amount_minor > 0 ? ` Eligible for ${(0, import_quickbilling_client3.formatMinorCurrency)(
               pendingRequest.refundable_amount_minor,
               pendingRequest.currency
             )} refund under the ${pendingRequest.policy_window_days}-day cancellation policy.` : ""
@@ -1165,7 +1249,7 @@ function CancelSubscriptionButton({
             "Refund Receipt: ",
             /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("code", { children: latestApproved.credit_note.credit_note_number }),
             " (",
-            (0, import_quickbilling_client2.formatMinorCurrency)(
+            (0, import_quickbilling_client3.formatMinorCurrency)(
               latestApproved.credit_note.amount_minor,
               latestApproved.credit_note.currency
             ),
@@ -1209,7 +1293,7 @@ function CancelSubscriptionButton({
               eligibility.policy_window_days,
               "-Day Policy)"
             ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: { margin: "4px 0 0", fontSize: "12px", color: theme.mutedColor }, children: eligibility.is_within_window ? eligibility.refund_eligible ? `Within your ${eligibility.policy_window_days}-day cancellation window (${eligibility.days_remaining} day${eligibility.days_remaining === 1 ? "" : "s"} left). Eligible for a ${(0, import_quickbilling_client2.formatMinorCurrency)(
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("p", { style: { margin: "4px 0 0", fontSize: "12px", color: theme.mutedColor }, children: eligibility.is_within_window ? eligibility.refund_eligible ? `Within your ${eligibility.policy_window_days}-day cancellation window (${eligibility.days_remaining} day${eligibility.days_remaining === 1 ? "" : "s"} left). Eligible for a ${(0, import_quickbilling_client3.formatMinorCurrency)(
               eligibility.refundable_amount_minor,
               eligibility.currency
             )} refund once approved.` : `Within your ${eligibility.policy_window_days}-day trial window (${eligibility.days_remaining} day${eligibility.days_remaining === 1 ? "" : "s"} left).` : `Your ${eligibility.policy_window_days}-day refund window has ended. You may still request cancellation for billing review.` })
@@ -1324,7 +1408,7 @@ function CancelSubscriptionButton({
 }
 
 // src/index.ts
-var import_quickbilling_client3 = require("./client.cjs");
+var import_quickbilling_client4 = require("./client.cjs");
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   BillingIntervalSelector,

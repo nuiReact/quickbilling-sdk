@@ -339,6 +339,92 @@ var QuickBillingClient = class {
       body: input
     });
   }
+  /**
+   * Creates an ad hoc Direct Checkout session without requiring a catalog product or pricing plan.
+   * Server-only: requires a workspace secret `apiKey` (`qb_sec_*`).
+   */
+  async createDirectCheckout(input) {
+    const trimmedName = typeof input?.name === "string" ? input.name.trim() : "";
+    if (!trimmedName || trimmedName.length < 2) {
+      throw new QuickBillingError(
+        "Direct Checkout requires a product or service name (at least 2 characters).",
+        422,
+        "VALIDATION_ERROR",
+        { name: ["Product or service name is required."] }
+      );
+    }
+    const rawAmount = input.amount_minor ?? input.amountMinor ?? input.amount;
+    if (typeof rawAmount !== "number" || !Number.isSafeInteger(rawAmount) || rawAmount <= 0) {
+      throw new QuickBillingError(
+        "Direct Checkout amount must be a positive integer in minor currency units.",
+        422,
+        "VALIDATION_ERROR",
+        { amount: ["Amount must be a positive integer in minor currency units."] }
+      );
+    }
+    const country = typeof input.country === "string" ? input.country.trim().toUpperCase() : "";
+    if (!/^[A-Z]{2}$/.test(country)) {
+      throw new QuickBillingError(
+        "Direct Checkout country must be a valid 2-letter ISO country code.",
+        422,
+        "VALIDATION_ERROR",
+        { country: ["Valid ISO-3166 alpha-2 country code is required."] }
+      );
+    }
+    const currency = typeof input.currency === "string" && input.currency.trim() !== "" ? input.currency.trim().toUpperCase() : void 0;
+    if (currency !== void 0 && !/^[A-Z]{3}$/.test(currency)) {
+      throw new QuickBillingError(
+        "Direct Checkout currency must be a valid 3-letter ISO currency code.",
+        422,
+        "VALIDATION_ERROR",
+        { currency: ["Valid ISO-4217 currency code is required."] }
+      );
+    }
+    const idempotencyKey = input.idempotency_key ?? input.idempotencyKey;
+    const raw = await this.request(
+      "/checkout/direct",
+      {
+        method: "POST",
+        auth: "server",
+        idempotencyKey,
+        body: {
+          name: trimmedName,
+          description: input.description,
+          amount_minor: rawAmount,
+          country,
+          currency,
+          customer: input.customer,
+          success_url: input.success_url ?? input.successUrl ?? input.return_url,
+          cancel_url: input.cancel_url ?? input.cancelUrl,
+          expires_in_minutes: input.expires_in_minutes ?? input.expiresInMinutes,
+          gateway_mode: input.gateway_mode ?? input.gatewayMode,
+          metadata: input.metadata,
+          idempotency_key: idempotencyKey
+        }
+      }
+    );
+    return hydrateDirectCheckoutResponse(raw);
+  }
+  /**
+   * Fetches an existing Direct Checkout session and its settled payment / invoice status.
+   * Server-only: requires a workspace secret `apiKey` (`qb_sec_*`).
+   */
+  async getDirectCheckout(checkoutId) {
+    const trimmed = typeof checkoutId === "string" ? checkoutId.trim() : "";
+    if (!trimmed) {
+      throw new QuickBillingError(
+        "checkoutId is required.",
+        422,
+        "VALIDATION_ERROR",
+        { checkoutId: ["checkoutId is required."] }
+      );
+    }
+    const raw = await this.request(
+      `/checkout/direct/${encodeURIComponent(trimmed)}`,
+      { auth: "server" }
+    );
+    return hydrateDirectCheckoutResponse(raw);
+  }
   async request(path, options) {
     const headers = {
       Accept: "application/json",
@@ -430,6 +516,18 @@ function normalizeApiBaseUrl(raw) {
   if (trimmed.endsWith("/api/v1")) return trimmed;
   if (trimmed.endsWith("/api")) return `${trimmed}/v1`;
   return trimmed;
+}
+function hydrateDirectCheckoutResponse(raw) {
+  return {
+    ...raw,
+    checkoutId: raw.checkout_id,
+    checkoutUrl: raw.checkout_url,
+    amountMinor: raw.amount_minor,
+    totalMinor: raw.total_minor,
+    successUrl: raw.success_url,
+    cancelUrl: raw.cancel_url,
+    expiresAt: raw.expires_at
+  };
 }
 function formatMinorCurrency(amountMinor, currency) {
   const code = currency.toUpperCase();

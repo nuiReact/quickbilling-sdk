@@ -1,5 +1,5 @@
 import React, { ReactNode, CSSProperties } from 'react';
-import { QuickBillingClient, SubscriptionSummary, CancellationEligibility, CancellationRequestRecord, BillingInterval, CheckoutSessionCreated, CheckoutVerificationResult, CouponValidationResult, EntitlementsResponse, PricingCatalogue, UsageResponse, PlanItem } from './client';
+import { QuickBillingClient, GatewayMode, SubscriptionSummary, CancellationEligibility, CancellationRequestRecord, BillingInterval, CheckoutSessionCreated, CheckoutVerificationResult, CouponValidationResult, EntitlementsResponse, PricingCatalogue, UsageResponse, PlanItem } from './client';
 export * from './client';
 export { QuickBillingError, QuickBillingTimeoutError, formatMinorCurrency } from './client';
 
@@ -36,6 +36,20 @@ interface QuickBillingProviderProps {
     theme?: QuickBillingTheme;
     /** Optional custom fetch implementation (for SSR or tests). */
     fetchImpl?: typeof fetch;
+    /**
+     * Selects BYOG checkout mode:
+     * - `'managed_vault'` (default): Checkout uses QuickBilling's encrypted BYOG gateway vault.
+     * - `'own_server'`: Routes checkout through your own backend server (`ownServerCheckoutUrl`),
+     *   keeping payment gateway credentials strictly in your server `.env` (zero DB storage in QuickBilling).
+     */
+    gatewayMode?: GatewayMode;
+    /**
+     * Your own server checkout endpoint (e.g. `"/api/quickbilling/checkout"`) invoked when
+     * `gatewayMode="own_server"`. Required when `gatewayMode` is `"own_server"`.
+     */
+    ownServerCheckoutUrl?: string;
+    /** Optional custom headers (or async header builder) sent to `ownServerCheckoutUrl`. */
+    ownServerHeaders?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>);
     children: ReactNode;
 }
 interface QuickBillingContextValue {
@@ -45,9 +59,13 @@ interface QuickBillingContextValue {
     environment?: 'development' | 'production';
     hostedBillingUrl: string;
     hasCustomerContext: boolean;
+    gatewayMode: GatewayMode;
+    ownServerCheckoutUrl?: string;
+    ownServerHeaders?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>);
+    fetchImpl?: typeof fetch;
     theme: Required<QuickBillingTheme>;
 }
-declare function QuickBillingProvider({ publishableKey, product, workspaceSlug, environment, apiBaseUrl, hostedBillingUrl, customerPortalToken, apiVersion, timeoutMs, theme, fetchImpl, children, }: QuickBillingProviderProps): React.JSX.Element;
+declare function QuickBillingProvider({ publishableKey, product, workspaceSlug, environment, apiBaseUrl, hostedBillingUrl, customerPortalToken, apiVersion, timeoutMs, theme, fetchImpl, gatewayMode, ownServerCheckoutUrl, ownServerHeaders, children, }: QuickBillingProviderProps): React.JSX.Element;
 declare function useQuickBilling(): QuickBillingContextValue;
 
 interface AsyncState<T> {
@@ -76,6 +94,7 @@ declare function useCoupon(): {
 declare function useCheckout(): {
     loading: boolean;
     error: Error | null;
+    gatewayMode: GatewayMode;
     startCheckout: (input: {
         planCode?: string;
         planId?: string;
@@ -91,6 +110,7 @@ declare function useCheckout(): {
     }) => Promise<{
         session: CheckoutSessionCreated;
         checkoutUrl: string;
+        gatewayMode: GatewayMode;
     }>;
     verifySession: (sessionToken: string) => Promise<CheckoutVerificationResult>;
 };

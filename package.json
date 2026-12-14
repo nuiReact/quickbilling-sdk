@@ -1,6 +1,6 @@
 {
   "name": "@nuipath/quickbilling-sdk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Official compiled QuickBilling JavaScript, TypeScript & React SDK (server, browser, client, and React UI/hooks)",
   "license": "Apache-2.0",
   "repository": {

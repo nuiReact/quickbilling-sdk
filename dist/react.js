@@ -28,11 +28,19 @@ function QuickBillingProvider({
   timeoutMs,
   theme,
   fetchImpl,
+  gatewayMode = "managed_vault",
+  ownServerCheckoutUrl,
+  ownServerHeaders,
   children
 }) {
   if (publishableKey.trim().startsWith("qb_sec_")) {
     throw new Error(
       "QuickBillingProvider received a secret API key. Only publishableKey (qb_pub_...) is allowed in browser code."
+    );
+  }
+  if (gatewayMode === "own_server" && (!ownServerCheckoutUrl || !ownServerCheckoutUrl.trim())) {
+    throw new Error(
+      'QuickBillingProvider requires ownServerCheckoutUrl (e.g. "/api/quickbilling/checkout") when gatewayMode="own_server".'
     );
   }
   const mergedTheme = useMemo(
@@ -50,6 +58,7 @@ function QuickBillingProvider({
     }),
     [apiBaseUrl, publishableKey, customerPortalToken, apiVersion, timeoutMs, fetchImpl]
   );
+  const normalizedOwnServerUrl = ownServerCheckoutUrl?.trim() || void 0;
   const value = useMemo(
     () => ({
       client,
@@ -58,9 +67,25 @@ function QuickBillingProvider({
       environment,
       hostedBillingUrl: hostedBillingUrl.replace(/\/$/, ""),
       hasCustomerContext: Boolean(customerPortalToken),
+      gatewayMode,
+      ownServerCheckoutUrl: normalizedOwnServerUrl,
+      ownServerHeaders,
+      fetchImpl,
       theme: mergedTheme
     }),
-    [client, product, workspaceSlug, environment, hostedBillingUrl, customerPortalToken, mergedTheme]
+    [
+      client,
+      product,
+      workspaceSlug,
+      environment,
+      hostedBillingUrl,
+      customerPortalToken,
+      gatewayMode,
+      normalizedOwnServerUrl,
+      ownServerHeaders,
+      fetchImpl,
+      mergedTheme
+    ]
   );
   return /* @__PURE__ */ jsx(QuickBillingContext.Provider, { value, children });
 }
@@ -74,6 +99,9 @@ function useQuickBilling() {
 
 // src/hooks.ts
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  QuickBillingError
+} from "./client.js";
 function usePricing(options) {
   const { client, product, workspaceSlug, environment } = useQuickBilling();
   const [data, setData] = useState(null);
@@ -147,7 +175,15 @@ function useCoupon() {
   return { data, loading, error, validate, reset };
 }
 function useCheckout() {
-  const { client, product, hostedBillingUrl } = useQuickBilling();
+  const {
+    client,
+    product,
+    hostedBillingUrl,
+    gatewayMode,
+    ownServerCheckoutUrl,
+    ownServerHeaders,
+    fetchImpl
+  } = useQuickBilling();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const startCheckout = useCallback(
@@ -155,6 +191,62 @@ function useCheckout() {
       setLoading(true);
       setError(null);
       try {
+        const resolvedReturnUrl = input.returnUrl ?? (typeof window !== "undefined" ? window.location.href : void 0);
+        if (gatewayMode === "own_server") {
+          if (!ownServerCheckoutUrl) {
+            throw new Error(
+              'ownServerCheckoutUrl must be configured on <QuickBillingProvider> when gatewayMode="own_server".'
+            );
+          }
+          const extraHeaders = typeof ownServerHeaders === "function" ? await ownServerHeaders() : ownServerHeaders ?? {};
+          const fetcher = fetchImpl ?? globalThis.fetch.bind(globalThis);
+          const response = await fetcher(ownServerCheckoutUrl, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+              ...extraHeaders
+            },
+            body: JSON.stringify({
+              product_slug: product,
+              plan_code: input.planCode,
+              plan_id: input.planId,
+              billing_interval: input.billingInterval,
+              billing_country: input.billingCountry,
+              coupon_code: input.couponCode?.trim() || void 0,
+              customer_email: input.customerEmail,
+              customer_name: input.customerName,
+              external_account_id: input.externalAccountId,
+              return_url: resolvedReturnUrl,
+              cancel_url: input.cancelUrl,
+              gateway_mode: "own_server"
+            })
+          });
+          const rawJson = await response.json().catch(() => null);
+          if (!response.ok) {
+            const errObj = rawJson?.error ?? {};
+            throw new QuickBillingError(
+              String(errObj.message || rawJson?.message || `Own-server checkout failed (${response.status})`),
+              response.status,
+              String(errObj.code || "OWN_SERVER_CHECKOUT_ERROR")
+            );
+          }
+          const payload = rawJson?.data ?? rawJson ?? {};
+          const sessionObj = payload.session ?? {
+            token: String(payload.session_token ?? payload.token ?? ""),
+            hosted_checkout_url: payload.hosted_checkout_url ? String(payload.hosted_checkout_url) : void 0,
+            currency: String(payload.currency ?? "INR"),
+            total_minor: Number(payload.total_minor ?? 0),
+            expires_at: String(payload.expires_at ?? new Date(Date.now() + 36e5).toISOString()),
+            integration_mode: "merchant_proxy"
+          };
+          const checkoutUrl2 = typeof payload.checkoutUrl === "string" && payload.checkoutUrl || typeof payload.checkout_url === "string" && payload.checkout_url || typeof payload.hosted_checkout_url === "string" && payload.hosted_checkout_url || sessionObj.hosted_checkout_url || `${hostedBillingUrl}/checkout/${sessionObj.token}`;
+          if (input.redirect !== false && typeof window !== "undefined" && checkoutUrl2) {
+            window.location.assign(checkoutUrl2);
+          }
+          return { session: sessionObj, checkoutUrl: checkoutUrl2, gatewayMode: "own_server" };
+        }
         const session = await client.createPublicCheckoutSession({
           product_slug: product,
           plan_code: input.planCode,
@@ -165,14 +257,15 @@ function useCheckout() {
           customer_email: input.customerEmail,
           customer_name: input.customerName,
           external_account_id: input.externalAccountId,
-          return_url: input.returnUrl ?? (typeof window !== "undefined" ? window.location.href : void 0),
-          cancel_url: input.cancelUrl
+          return_url: resolvedReturnUrl,
+          cancel_url: input.cancelUrl,
+          gateway_mode: "managed_vault"
         });
-        const checkoutUrl = `${hostedBillingUrl}/checkout/${session.token}`;
+        const checkoutUrl = session.hosted_checkout_url || `${hostedBillingUrl}/checkout/${session.token}`;
         if (input.redirect !== false && typeof window !== "undefined") {
           window.location.assign(checkoutUrl);
         }
-        return { session, checkoutUrl };
+        return { session, checkoutUrl, gatewayMode: "managed_vault" };
       } catch (err) {
         const wrapped = err instanceof Error ? err : new Error("Unable to start checkout");
         setError(wrapped);
@@ -181,13 +274,13 @@ function useCheckout() {
         setLoading(false);
       }
     },
-    [client, product, hostedBillingUrl]
+    [client, product, hostedBillingUrl, gatewayMode, ownServerCheckoutUrl, ownServerHeaders, fetchImpl]
   );
   const verifySession = useCallback(
     (sessionToken) => client.verifyCheckoutSession(sessionToken),
     [client]
   );
-  return { loading, error, startCheckout, verifySession };
+  return { loading, error, gatewayMode, startCheckout, verifySession };
 }
 function useSubscription() {
   const { client, product, hasCustomerContext } = useQuickBilling();
@@ -598,35 +691,28 @@ function CheckoutButton({
   className,
   style
 }) {
-  const { client, product, hostedBillingUrl, theme } = useQuickBilling();
-  const [busy, setBusy] = useState3(false);
+  const { theme } = useQuickBilling();
+  const { startCheckout, loading: busy } = useCheckout();
   const [error, setError] = useState3(null);
   async function handleClick() {
-    setBusy(true);
     setError(null);
     try {
-      const resolvedReturnUrl = returnUrl ?? (typeof window !== "undefined" ? window.location.href : void 0);
-      const session = await client.createPublicCheckoutSession({
-        product_slug: product,
-        plan_code: planCode,
-        billing_interval: interval,
-        billing_country: billingCountry,
-        coupon_code: couponCode,
-        customer_email: customerEmail,
-        external_account_id: externalAccountId,
-        return_url: resolvedReturnUrl,
-        cancel_url: cancelUrl
+      const { session, checkoutUrl } = await startCheckout({
+        planCode,
+        billingInterval: interval,
+        billingCountry,
+        couponCode,
+        customerEmail,
+        externalAccountId,
+        returnUrl,
+        cancelUrl,
+        redirect: !onSessionCreated
       });
-      const url = `${hostedBillingUrl}/checkout/${session.token}`;
       if (onSessionCreated) {
-        onSessionCreated(url, session.token);
-      } else if (typeof window !== "undefined") {
-        window.location.assign(url);
+        onSessionCreated(checkoutUrl, session.token);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to start checkout");
-    } finally {
-      setBusy(false);
     }
   }
   return /* @__PURE__ */ jsxs("div", { children: [
@@ -1277,7 +1363,7 @@ function CancelSubscriptionButton({
 
 // src/index.ts
 import {
-  QuickBillingError,
+  QuickBillingError as QuickBillingError2,
   QuickBillingTimeoutError,
   formatMinorCurrency as formatMinorCurrency2
 } from "./client.js";
@@ -1289,7 +1375,7 @@ export {
   FeatureGate,
   PricingCard,
   PricingTable,
-  QuickBillingError,
+  QuickBillingError2 as QuickBillingError,
   QuickBillingProvider,
   QuickBillingTimeoutError,
   SubscriptionDetails,
